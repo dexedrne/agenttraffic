@@ -1,0 +1,42 @@
+import os
+from pathlib import Path
+import subprocess as sp
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+tool = str(Path(__file__).resolve().with_name("agenttraffic"))
+
+
+class Traffic(unittest.TestCase):
+    def test_worktree_conflicts(self):
+        with TemporaryDirectory() as d:
+            root = Path(d)
+            checkout = root / "one"
+            second = root / "two"
+            env = dict(os.environ, XDG_CACHE_HOME=str(root / "cache"), GIT_CONFIG_GLOBAL=os.devnull)
+            sp.run(["git","init","-q",checkout],check=True,env=env)
+            sp.run(["git","-c","user.name=Tester","-c","user.email=dev@example.org",
+                    "commit","-q","--allow-empty","-m","test"],check=True,cwd=checkout,env=env)
+            sp.run(["git","worktree","add","-q","--detach",second],cwd=checkout,env=env,check=True)
+            def check(code,*args):
+                got = sp.run([tool,*args],env=env,cwd=second,capture_output=True,timeout=6)
+                self.assertEqual(got.returncode,code,got.stderr)
+            cmd = [tool,"run","--path","ui","--resource","stage","--",sys.executable,
+                   "-c","print('ready',flush=True);input()"]
+            with sp.Popen(cmd,stdin=sp.PIPE,stdout=sp.PIPE,env=env,cwd=checkout) as holder:
+                try:
+                    self.assertEqual(holder.stdout.readline(),b"ready\n")
+                    check(75,"check","--path","ui/menu.py")
+                    check(75,"check")
+                    check(75,"check","--resource","stage","--wait","0.1")
+                    check(0,"check","--path","ui2")
+                    check(0,"check","--resource","other")
+                    check(75,"check","--path","other","--resource","stage")
+                    check(0,"check","--path","other")
+                    check(2,"check","--path","../outside")
+                finally:
+                    holder.communicate(b"done\n",timeout=5)
+            check(0,"check","--path","ui/menu.py")
+            check(0,"check","--resource","stage")
+            check(23,"run","--",sys.executable,"-c","import sys;sys.exit(23)")

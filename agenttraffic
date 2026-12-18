@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Cooperative path and deployment locks for foreground commands on one machine."""
+import argparse
+import fcntl
+import hashlib
+import math
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import time
+
+
+def git_path(flag):
+    result = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", flag],
+        capture_output=True, text=True, check=True)
+    return Path(result.stdout.rstrip("\n")).resolve()
+
+
+def claims(paths, resources):
+    # Reserve whole subtrees exclusively. Readers on all ancestors let siblings run.
+    wanted = {}
+    if paths or not resources:
+        root = git_path("--show-toplevel")
+        repo = str(git_path("--git-common-dir"))
+        for path in paths or [root]:
+            relative = Path(path).resolve().relative_to(root)
+            for parent in relative.parents:
+                wanted.setdefault(("git", repo, str(parent)), False)
+            wanted[("git", repo, str(relative))] = True
+    for name in resources:
+        if not name.strip():
+            raise ValueError("empty resource")
+        wanted[("resource", name)] = True
+    return sorted((hashlib.sha256(os.fsencode("\0".join(key))).hexdigest(), write)
+                  for key, write in wanted.items())
+
+
+def acquire(directory, keys):
+    held = []
+    try:
+        for key, write in keys:
+            fd = os.open(directory / key, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW |
+                         os.O_NONBLOCK, 0o600)
+            held.append(fd)
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                raise ValueError("unsafe lock file")
+            mode = fcntl.LOCK_EX if write else fcntl.LOCK_SH
+            fcntl.flock(fd, mode | fcntl.LOCK_NB)
+        return held
+    except BlockingIOError:
+        for fd in held:
+            os.close(fd)
+        return []
+    except BaseException:
+        for fd in held:
+            os.close(fd)
+        raise
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--version", action="version", version="AgentTraffic 1.0.0")
+    p.add_argument("mode", choices=["check", "run"])
+    p.add_argument("--path", action="append", default=[], help="file or subtree in this Git checkout")
+    p.add_argument("--resource", action="append", default=[], help="shared name across repositories")
+    p.add_argument("--wait", type=float, default=0, metavar="SECONDS")
+    # Keep the child argument vector intact, including options that match our own.
+    args = sys.argv[1:]
+    split = args.index("--") if "--" in args else len(args)
+    opts = p.parse_args(args[:split])
+    child = args[split+1:]
+    if (opts.mode == "run") != bool(child):
+        p.error("use run -- command [args...] or check without a command")
+    if opts.wait < 0 or not math.isfinite(opts.wait):
+        p.error("--wait requires finite nonnegative seconds")
+    try:
+        keys = claims(opts.path, opts.resource)
+    except (ValueError, subprocess.CalledProcessError, RuntimeError):
+        p.error("use paths inside a Git worktree or a nonempty --resource")
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    if not cache.is_absolute():
+        p.error("cache path must be absolute")
+    directory = cache / "agenttraffic-locks"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        p.error("lock directory must be private and owned by this user")
+    deadline = time.monotonic() + opts.wait
+    while True:
+        held = acquire(directory, keys)
+        if held:
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            print("busy", file=sys.stderr)
+            return 75
+        time.sleep(min(.15, remaining))
+    if not child:
+        print("available")
+        return 0
+    for fd in held:
+        os.set_inheritable(fd, True)
+    try:
+        os.execvp(child[0], child)
+    except FileNotFoundError:
+        print("Command or interpreter unavailable.", file=sys.stderr)
+        return 127
+    except PermissionError:
+        print("Command is not executable.", file=sys.stderr)
+        return 126
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError):
+        print("Could not acquire locks or launch the command.", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)

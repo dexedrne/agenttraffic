@@ -1,0 +1,37 @@
+# AgentTraffic
+
+Let two terminal sessions work on unrelated parts of a repository while keeping overlapping work and shared deployments in separate turns. One executable, no daemon. Requires Python 3.10+, Git 2.31+ and a local filesystem with POSIX flock support.
+
+## Try it
+
+Download [agenttraffic](https://github.com/dexedrne/agenttraffic/releases/latest/download/agenttraffic) and [SHA256SUMS](https://github.com/dexedrne/agenttraffic/releases/latest/download/SHA256SUMS). Review the script, run `sha256sum -c SHA256SUMS` and `chmod +x agenttraffic`, then place it on your PATH.
+
+In one terminal, inside a Git checkout, hold a directory and a named deployment resource for 20 seconds.
+
+```sh
+agenttraffic run --path src/ui --resource staging -- sleep 20
+```
+
+While that runs, try another terminal in the same checkout or a linked worktree.
+
+```sh
+agenttraffic check --path src/ui/menu.js   # busy
+agenttraffic check --path src/audio        # available
+agenttraffic check --resource staging      # busy, even in another repository
+```
+
+Wrap the command that does the work. A check alone reserves nothing.
+
+```sh
+agenttraffic run --path src/ui --wait 60 -- make test-ui
+agenttraffic run --resource staging --wait 30 -- make deploy-staging
+```
+
+- Without paths or resources, the whole repository is reserved. A resource alone reserves only that name. Combine options to claim both. Paths are relative to the current directory.
+- A directory and every descendant conflict. Siblings can run together. Git worktrees share a common Git directory. Independent clones need a shared named resource.
+- Requests acquire all locks or release them and retry. A busy request exits 75. The default wait is zero. The child command keeps its own exit code.
+- This is cooperative. Every participant must use the wrapper and declare relevant paths. It cannot constrain other programs or inspect what the child edits.
+- Use the same user and local cache directory. Names are hashed under `$XDG_CACHE_HOME/agenttraffic-locks` or `~/.cache/agenttraffic-locks`. Never delete lock files while jobs are running. Empty files can remain indefinitely.
+- Kernel locks last while the inherited file descriptors remain open. Use foreground commands. A tool that closes inherited descriptors can release locks early. A background child can hold them longer. No fairness guarantee.
+
+Run the linked-worktree integration test with `python3 -B -m unittest -v`. It creates a disposable local Git repository.
