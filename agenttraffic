@@ -6,17 +6,18 @@ import hashlib
 import math
 import os
 from pathlib import Path
+import signal
 import stat
 import subprocess
 import sys
 import time
 
 
-def git_path(flag):
+def git_path(flag, cwd=None):
     result = subprocess.run(
         ["git", "rev-parse", "--path-format=absolute", flag],
-        capture_output=True, text=True, check=True)
-    return Path(result.stdout.rstrip("\n")).resolve()
+        cwd=cwd, capture_output=True, check=True)
+    return Path(os.fsdecode(result.stdout.removesuffix(b"\n"))).resolve()
 
 
 def claims(paths, resources):
@@ -26,7 +27,15 @@ def claims(paths, resources):
         root = git_path("--show-toplevel")
         repo = str(git_path("--git-common-dir"))
         for path in paths or [root]:
-            relative = Path(path).resolve().relative_to(root)
+            if not path:
+                raise ValueError("empty path")
+            target = Path(path).resolve()
+            relative = target.relative_to(root)
+            directory = target
+            while not directory.is_dir():
+                directory = directory.parent
+            if directory != root and git_path("--show-toplevel", directory) != root:
+                raise ValueError("nested checkout")
             for parent in relative.parents:
                 wanted.setdefault(("git", repo, str(parent)), False)
             wanted[("git", repo, str(relative))] = True
@@ -80,7 +89,7 @@ def main():
     try:
         keys = claims(opts.path, opts.resource)
     except (ValueError, subprocess.CalledProcessError, RuntimeError):
-        p.error("use paths inside a Git worktree or a nonempty --resource")
+        p.error("use nonempty paths in this Git worktree or a nonempty --resource")
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     if not cache.is_absolute():
         p.error("cache path must be absolute")
@@ -105,11 +114,12 @@ def main():
     for fd in held:
         os.set_inheritable(fd, True)
     try:
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
         os.execvp(child[0], child)
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         print("Command or interpreter unavailable.", file=sys.stderr)
         return 127
-    except PermissionError:
+    except OSError:
         print("Command is not executable.", file=sys.stderr)
         return 126
 

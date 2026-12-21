@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import subprocess as sp
+import signal
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -9,6 +10,12 @@ tool = str(Path(__file__).resolve().with_name("agenttraffic"))
 
 
 class Traffic(unittest.TestCase):
+    def test_pipeline(self):
+        with TemporaryDirectory() as d:
+            result = sp.run([tool, "run", "--resource", "pipe", "--", "sh", "-c", "kill -PIPE $$"],
+                            env=dict(os.environ, XDG_CACHE_HOME=d), capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, -signal.SIGPIPE)
+
     def test_worktree_conflicts(self):
         with TemporaryDirectory() as d:
             root = Path(d)
@@ -35,8 +42,20 @@ class Traffic(unittest.TestCase):
                     check(75,"check","--path","other","--resource","stage")
                     check(0,"check","--path","other")
                     check(2,"check","--path","../outside")
+                    with sp.Popen([tool, "check", "--resource", "stage", "--wait", "4"],
+                                  cwd=second, env=env, stdout=sp.PIPE) as waiter:
+                        with self.assertRaises(sp.TimeoutExpired):
+                            waiter.wait(timeout=0.25)
+                        holder.communicate(b"done\n", timeout=5)
+                        self.assertEqual(waiter.wait(timeout=5), 0)
                 finally:
-                    holder.communicate(b"done\n",timeout=5)
+                    if holder.poll() is None:
+                        holder.communicate(b"done\n",timeout=5)
             check(0,"check","--path","ui/menu.py")
             check(0,"check","--resource","stage")
+            check(2, "check", "--path", "")
+            check(127, "run", "--", "./missing")
+            check(126, "run", "--", ".")
+            sp.run(["git","worktree","add","-q","--detach","nested"],cwd=second,env=env,check=True)
+            check(2, "check", "--path", "nested/ui/file")
             check(23,"run","--",sys.executable,"-c","import sys;sys.exit(23)")
