@@ -29,6 +29,7 @@ class Traffic(unittest.TestCase):
             def check(code,*args):
                 got = sp.run([tool,*args],env=env,cwd=second,capture_output=True,timeout=6)
                 self.assertEqual(got.returncode,code,got.stderr)
+                return got.stderr
             cmd = [tool,"run","--path","ui","--resource","stage","--",sys.executable,
                    "-c","print('ready',flush=True);input()"]
             with sp.Popen(cmd,stdin=sp.PIPE,stdout=sp.PIPE,env=env,cwd=checkout) as holder:
@@ -39,7 +40,19 @@ class Traffic(unittest.TestCase):
                     check(75,"check","--resource","stage","--wait","0.1")
                     check(0,"check","--path","ui2")
                     check(0,"check","--resource","other")
-                    check(75,"check","--path","other","--resource","stage")
+                    self.assertEqual(check(75,"check","--path","other","--resource","stage"), b"busy\n")
+                    self.assertEqual(
+                        check(75,"check","--verbose","--path","other","--path","ui/menu.py"),
+                        b"busy\nconflict: path 'ui' is reserved\n")
+                    self.assertEqual(check(75,"check","--verbose"),
+                                     b"busy\nconflict: path '.' or a path below it is reserved\n")
+                    self.assertEqual(
+                        check(75,"run","--verbose","--wait","0.1","--path","other","--resource","stage",
+                              "--","echo","private-argument"),
+                        b"busy\nconflict: resource 'stage' is reserved\n")
+                    self.assertEqual(check(0,"check","--verbose","--path","other"), b"")
+                    locks = root / "cache" / "agenttraffic-locks"
+                    self.assertTrue(all(f.stat().st_size == 0 for f in locks.iterdir()))
                     check(0,"check","--path","other")
                     check(2,"check","--path","../outside")
                     with sp.Popen([tool, "check", "--resource", "stage", "--wait", "4"],

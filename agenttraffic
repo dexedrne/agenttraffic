@@ -43,14 +43,14 @@ def claims(paths, resources):
         if not name.strip():
             raise ValueError("empty resource")
         wanted[("resource", name)] = True
-    return sorted((hashlib.sha256(os.fsencode("\0".join(key))).hexdigest(), write)
+    return sorted((hashlib.sha256(os.fsencode("\0".join(key))).hexdigest(), write, key)
                   for key, write in wanted.items())
 
 
 def acquire(directory, keys):
     held = []
     try:
-        for key, write in keys:
+        for key, write, claim in keys:
             fd = os.open(directory / key, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW |
                          os.O_NONBLOCK, 0o600)
             held.append(fd)
@@ -59,11 +59,15 @@ def acquire(directory, keys):
                 raise ValueError("unsafe lock file")
             mode = fcntl.LOCK_EX if write else fcntl.LOCK_SH
             fcntl.flock(fd, mode | fcntl.LOCK_NB)
-        return held
+        return held, None
     except BlockingIOError:
         for fd in held:
             os.close(fd)
-        return []
+        if claim[0] == "resource":
+            return [], f"resource {claim[1]!r} is reserved"
+        # A blocked reader means this exact path is claimed. A blocked writer may overlap a descendant.
+        below = " or a path below it" if write else ""
+        return [], f"path {claim[2]!r}{below} is reserved"
     except BaseException:
         for fd in held:
             os.close(fd)
@@ -77,6 +81,7 @@ def main():
     p.add_argument("--path", action="append", default=[], help="file or subtree in this Git checkout")
     p.add_argument("--resource", action="append", default=[], help="shared name across repositories")
     p.add_argument("--wait", type=float, default=0, metavar="SECONDS")
+    p.add_argument("--verbose", action="store_true", help="when busy, name one conflicting claim")
     # Keep the child argument vector intact, including options that match our own.
     args = sys.argv[1:]
     split = args.index("--") if "--" in args else len(args)
@@ -100,12 +105,14 @@ def main():
         p.error("lock directory must be private and owned by this user")
     deadline = time.monotonic() + opts.wait
     while True:
-        held = acquire(directory, keys)
+        held, conflict = acquire(directory, keys)
         if held:
             break
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             print("busy", file=sys.stderr)
+            if opts.verbose:
+                print(f"conflict: {conflict}", file=sys.stderr)
             return 75
         time.sleep(min(.15, remaining))
     if not child:
