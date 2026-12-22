@@ -91,6 +91,11 @@ def main():
         p.error("use run -- command [args...] or check without a command")
     if opts.wait < 0 or not math.isfinite(opts.wait):
         p.error("--wait requires finite nonnegative seconds")
+    if opts.path or not opts.resource:
+        # Repository overrides can mask nested checkouts or change the lock identity.
+        overrides = [key for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR") if key in os.environ]
+        if overrides:
+            p.error(f"unset {', '.join(overrides)} to claim paths or the whole checkout")
     try:
         keys = claims(opts.path, opts.resource)
     except (ValueError, subprocess.CalledProcessError, RuntimeError):

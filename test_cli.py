@@ -16,6 +16,37 @@ class Traffic(unittest.TestCase):
                             env=dict(os.environ, XDG_CACHE_HOME=d), capture_output=True, timeout=5)
             self.assertEqual(result.returncode, -signal.SIGPIPE)
 
+    def test_repository_overrides(self):
+        with TemporaryDirectory() as d:
+            root = Path(d)
+            outer = root / "outer"
+            env = dict(os.environ, XDG_CACHE_HOME=str(root / "cache"), GIT_CONFIG_GLOBAL=os.devnull)
+            names = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")
+            for name in names:
+                env.pop(name, None)
+            for checkout in (outer, outer / "other"):
+                sp.run(["git","init","-q",checkout],check=True,env=env)
+            git_dir = str(outer / ".git")
+            def check(code, overrides, *args):
+                got = sp.run([tool,*args],env=env | overrides,cwd=outer,capture_output=True,timeout=6)
+                self.assertEqual(got.returncode,code,got.stderr)
+                return got
+            outer_env = {"GIT_DIR": git_dir, "GIT_WORK_TREE": str(outer)}
+            for overrides, args in [
+                (outer_env, ["check", "--path", "other/file"]),
+                ({"GIT_DIR": ""}, ["check"]),
+                ({"GIT_COMMON_DIR": git_dir}, ["check", "--resource", "stage", "--path", "file"]),
+                ({"GIT_WORK_TREE": str(outer)}, ["run", "--", "echo", "started"]),
+            ]:
+                got = check(2, overrides, *args)
+                self.assertEqual(got.stdout, b"")
+                self.assertIn(("unset " + ", ".join(overrides)).encode(), got.stderr)
+                self.assertNotIn(os.fsencode(d), got.stderr)
+            self.assertFalse((root / "cache").exists())
+            check(0, outer_env, "check", "--resource", "stage")
+            check(75, outer_env, "run", "--resource", "stage", "--",
+                  tool, "check", "--resource", "stage")
+
     def test_worktree_conflicts(self):
         with TemporaryDirectory() as d:
             root = Path(d)
