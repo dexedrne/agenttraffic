@@ -37,3 +37,5 @@ agenttraffic run --resource staging --wait 30 -- make deploy-staging
 If jobs should wait for a cool CPU or a free slot, use [heatguard](https://github.com/dexedrne/heatguard). To refuse only a second copy of the same command, use `agent-run` from [agent-tools](https://github.com/dexedrne/agent-tools).
 
 Tests: `python3 -B -m unittest -v`. They create a temporary Git repository.
+
+MIT, see [LICENSE](LICENSE).
