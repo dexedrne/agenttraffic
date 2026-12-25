@@ -1,8 +1,8 @@
 # AgentTraffic
 
-Lets two terminal sessions work in the same repository without getting in each other's way. Put `agenttraffic run` in front of a command and name the folder, file or deployment it needs. Another command that asks for the same thing gets `busy` until the first one is done.
+Run two terminal sessions in the same repository without them getting in each other's way. Put `agenttraffic run` in front of a command and name the folder, file or deployment it needs. Another command that asks for the same thing gets `busy` until the first one is done.
 
-One Python file, no daemon. You need Python 3.10+, Git 2.31+ and a local filesystem that supports flock.
+One Python file, no daemon. You need Python 3.10 or newer, Git 2.31 or newer and a local filesystem that supports flock.
 
 ```sh
 git clone https://github.com/dexedrne/agenttraffic.git
